@@ -119,7 +119,7 @@ def referrals(lang: str):
     return builder
 
 
-def main_menu(lang: str):
+def main_menu(lang: str, currency='RUB'):
     builder = InlineKeyboardBuilder()
     current_orders_btn = current_orders_button(lang)
     new_order_btn = new_order_button(lang)
@@ -134,6 +134,7 @@ def main_menu(lang: str):
 
     for button in builder_buttons:
         builder.attach(button)
+    builder.button(text=buttons.change_currency[lang].format(currency=currency), callback_data='change_currency')
     return builder.adjust(2, 1, 1, 1, 2)
 
 

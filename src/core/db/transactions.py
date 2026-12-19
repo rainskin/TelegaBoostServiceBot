@@ -1,7 +1,9 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timezone
+
 import loader
 from config import MONGO_DB_NAME
 from core.db.models.transaction_item import TransactionItem
+
 
 class Transactions:
 
@@ -20,6 +22,16 @@ class Transactions:
         # Создание индекса — асинхронная операция
         await self.collection.create_index('user_id')
         await self.collection.create_index('meta.manual_deposit_operation_id', unique=True, sparse=True)
+        await self.collection.create_index('meta.credit_operation_id', unique=True, sparse=True)
+
+    async def save_credit_once(self, transaction_item: TransactionItem, operation_id: str):
+        transaction_item.timestamp = datetime.now(UTC)
+        transaction_item.meta['credit_operation_id'] = operation_id
+        data = transaction_item.model_dump() if hasattr(transaction_item, 'model_dump') else transaction_item.dict()
+        result = await self.collection.update_one(
+            {'meta.credit_operation_id': operation_id}, {'$setOnInsert': data}, upsert=True
+        )
+        return result.upserted_id is not None
 
     async def save(self, transaction_item: TransactionItem):
         # Устанавливаем текущее время в UTC

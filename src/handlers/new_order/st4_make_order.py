@@ -1,63 +1,74 @@
 
+from html import escape
+
 from aiogram import F, types
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.storage.base import StorageKey
 
 from core.db import users, orders
 from core.db.models.order_item import OrderItem
+from core.localisation.texts import messages
 from core.localisation.texts.unpaid_order_summary import STANDARD_ORDER, SUBSCRIPTION_ORDER
 from core.storage import storage
 from enums.orders.service_type import ServiceType
 from handlers.new_order.create import save_unpaid_order
+from handlers.new_order.quote import get_confirmed_quote
 from loader import dp, bot
 from utils.keyboards.unpaid_orders import get_keyboard
 from utils.methods import delete_messages
+from utils.currencies import usd
 from utils.states import NewOrder
 
 
 @dp.callback_query(F.data == 'make_order', NewOrder.waiting_for_url)
 async def _(query: types.CallbackQuery, state: FSMContext):
+    if query.message is None or isinstance(query.message, types.InaccessibleMessage) or query.data is None:
+        await query.answer()
+        return
     user_id = query.from_user.id
-    lang = await users.get_user_lang(user_id)
+    lang = await users.get_user_lang(user_id) or 'ru'
     chat_id = query.message.chat.id
     key = StorageKey(bot.id, chat_id, user_id)
 
-    # total_amount = data['total_amount']
-    currency = 'RUB'
+    data = await storage.get_data(key)
+    quote = get_confirmed_quote(data, query.message.message_id)
+    if not quote:
+        await query.answer(messages.action_is_not_available[lang], show_alert=True)
+        return
+    currency, display_rate = await usd.display_context(user_id)
 
     await query.answer()
 
     internal_order_id = await get_internal_order_id(user_id)
-    await storage.update_data(key, internal_order_id=internal_order_id)
-    data = await storage.get_data(key)
-    text = get_order_summary_text(lang, data, currency)
-
-    kb = get_keyboard(lang, internal_order_id)
-    await query.message.answer(text, reply_markup=kb.as_markup())
-
-    service_msg_ids: list = data['service_msg_ids']
-
     order_item = OrderItem(
-        internal_order_id=data.get('internal_order_id'),
+        internal_order_id=internal_order_id,
         user_id=user_id,
         service_type=ServiceType.STANDARD,
-        service_id=data.get('service_id'),
-        service_name=data.get('service_name'),
-        provider_service_type=data.get('provider_service_type'),
-        subscription_posts=data.get('subscription_posts'),
-        subscription_min=data.get('subscription_min'),
-        subscription_max=data.get('subscription_max'),
-        url=data.get('url'),
-        quantity=data.get('quantity'),
-        amount_without_commission=data.get('amount_without_commission'),
-        total_amount=data.get('total_amount'),
-        profit=data.get('profit')
+        service_id=quote['service_id'],
+        service_name=quote['service_name'],
+        provider_service_type=quote['provider_service_type'],
+        subscription_posts=quote['subscription_posts'],
+        subscription_min=quote['subscription_min'],
+        subscription_max=quote['subscription_max'],
+        canceling_is_available=quote['canceling_is_available'],
+        url=quote['url'],
+        quantity=quote['quantity'],
+        amount_without_commission=quote['amount_without_commission'],
+        total_amount=quote['total_amount'],
+        profit=quote['profit']
     )
 
     await save_unpaid_order(order_item)
     await state.set_state(None)
     await storage.reset_data(key)
-    await delete_messages(chat_id, service_msg_ids)
+
+    display_data = dict(quote, internal_order_id=internal_order_id, url=escape(quote['url']),
+                        service_name=escape(quote['service_name'] or ''),
+                        total_amount=usd.price_from_rub(quote['total_amount'], display_rate))
+    text = get_order_summary_text(lang, display_data, currency)
+    kb = get_keyboard(lang, internal_order_id)
+    await query.message.answer(text, reply_markup=kb.as_markup())
+    await delete_messages(chat_id, data.get('service_msg_ids', []))
 
 
 #  ---------------
@@ -119,19 +130,7 @@ async def _(query: types.CallbackQuery, state: FSMContext):
 
 
 async def get_internal_order_id(user_id: int):
-    internal_order = await orders.get_last_internal_order(user_id)
-
-    template = f'{user_id}_N0017'
-    if internal_order:
-        print(f'internal_order: {internal_order}')
-        order_number = int(internal_order.replace(template, ''))
-        new_internal_order = order_number + 1
-    else:
-        new_internal_order = 1
-
-    result = f'{template}{new_internal_order}'
-    await orders.update_last_internal_order(user_id, result)
-    return result
+    return await orders.next_internal_order_id(user_id)
 
 
 def get_order_summary_text(lang: str, order_data: dict, currency: str) -> str:

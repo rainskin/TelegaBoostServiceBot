@@ -12,6 +12,7 @@ from enums.orders.service_type import ServiceType
 from handlers.callback_handlers.orders_navigation_buttons import get_order_statuses_text, get_order_ids, try_get_orders
 from loader import dp, bot
 from utils import api, navigation
+from utils.currencies import usd
 from utils.api import get_order_statuses_for_order_records
 from utils.keyboards import navigation_kb
 from utils.keyboards.navigation_kb import cancel_order
@@ -41,7 +42,8 @@ async def _(query: types.CallbackQuery, state: FSMContext):
 
             url = _order_info.get('url')
             quantity = _order_info.get('quantity')
-            total_amount = _order_info.get('total_amount')
+            currency, display_rate = await usd.display_context(user_id)
+            total_amount = f"{usd.from_rub(_order_info.get('total_amount'), display_rate):.2f} {currency}"
 
             if _order_info.get('provider_service_type') == api.SUBSCRIPTIONS_PROVIDER_SERVICE_TYPE:
                 text = messages.not_accepted_subscription_order_status[lang].format(

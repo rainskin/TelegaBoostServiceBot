@@ -3,6 +3,7 @@ __pycache__/
 *.session*
 .env
 logs/
-docs/
 test.py
 tools/local_testing/
+docs/
+AGENTS.md

@@ -1,14 +1,16 @@
 import config
 from core.db import orders, users
 from core.db.main_orders_queue import orders_queue
-from core.db.models.transaction_item import TransactionItem
-from core.db.transactions import transactions
 from core.localisation.texts import messages
 from enums.orders.order_status import OrderStatus
-from enums.transaction_type import TransactionType
 from loader import bot
-from utils import raw_telegram_methods
+from utils import api, raw_telegram_methods
+from utils.currencies import usd
 
+
+def is_subscription_order(backend_order_id, order_info):
+    return (order_info.get('provider_service_type') == api.SUBSCRIPTIONS_PROVIDER_SERVICE_TYPE
+            or str(backend_order_id).startswith(f'{api.SUBSCRIPTIONS_PROVIDER_SERVICE_TYPE}:'))
 
 # async def return_money_for_canceled_or_partial_order(user_id: int, backend_order_id: str, order_status_info: dict):
 #     status = order_status_info['status']
@@ -63,6 +65,8 @@ async def return_money_for_canceled_or_partial_order(user_id: int, backend_order
                                                      order_status_info: dict) -> bool:
 
     status = order_status_info.get('status')
+    if status not in ('Canceled', 'Fail', 'Error', 'Partial'):
+        return False
     currency = 'RUB'
 
     # 1. Получаем инфо о заказе
@@ -89,21 +93,35 @@ async def return_money_for_canceled_or_partial_order(user_id: int, backend_order
     # 2. Рассчитываем сумму возврата
     amount = 0.0
     try:
-        if status in ["Canceled", "Fail", "Error"]:
+        is_subscription = is_subscription_order(backend_order_id, full_order_info)
+        if is_subscription:
+            posts = full_order_info.get('subscription_posts')
+            max_views = full_order_info.get('subscription_max')
+            orders_count = usd.decimal_amount(order_status_info.get('orders_count'))
+            if (type(posts) is not int or posts <= 0 or type(max_views) is not int or max_views <= 0
+                    or orders_count != orders_count.to_integral_value() or not 0 <= orders_count <= posts):
+                return False
+            if orders_count and full_order_info.get('quantity') != posts * max_views:
+                # Legacy average-priced subscriptions need actual provider charge reconciliation.
+                return False
+            total_amount = usd.decimal_amount(full_order_info.get('total_amount', 0))
+            # The provider reports generated orders, but not their charge. Retain
+            # the reserved maximum price for generated posts and refund unused posts.
+            amount = float(usd.money_floor(total_amount * (posts - orders_count) / posts))
+        elif status in ["Canceled", "Fail", "Error"]:
             amount = float(full_order_info.get('total_amount', 0))
         elif status == 'Partial':
-            total_amount = float(full_order_info.get('total_amount', 0))
-            quantity = int(full_order_info.get('quantity', 1))
-            # Защита от кривых данных в remains
-            remains_raw = order_status_info.get('remains', 0)
-            remains = int(float(remains_raw)) if remains_raw else 0
-
-            amount = (total_amount / quantity) * remains
+            total_amount = usd.decimal_amount(full_order_info.get('total_amount', 0))
+            quantity = int(full_order_info.get('quantity', 0))
+            remains_value = usd.decimal_amount(order_status_info.get('remains'))
+            if quantity <= 0 or remains_value != remains_value.to_integral_value() or not 0 <= remains_value <= quantity:
+                return False
+            amount = float(usd.money_floor(total_amount * remains_value / quantity))
     except (ValueError, TypeError, ZeroDivisionError) as e:
         print(f"❌ Ошибка расчета суммы для {backend_order_id}: {e}")
         return False
 
-    if amount <= 0 and status in ["Canceled", "Fail", "Error"]:
+    if amount <= 0 and status in ["Canceled", "Fail", "Error"] and not is_subscription:
         print(f"⚠️ Сумма возврата 0 для заказа {backend_order_id}, статус {status}")
         # Если статус отменен, но сумма 0 — все равно архивируем
         return True
@@ -120,14 +138,16 @@ async def return_money_for_canceled_or_partial_order(user_id: int, backend_order
 
     # 4. Уведомления (только если начисление произошло только что)
     try:
-        lang = await users.get_user_lang(user_id)
+        lang = await users.get_user_lang(user_id) or 'ru'
+        display_amount, currency = await usd.notification_amount(user_id, amount)
         if status in ["Canceled", "Fail", "Error"]:
             notification_for_user_text = messages.order_was_canceled[lang].format(
-                internal_order_id=internal_order_id, amount=round(amount, 2), currency=currency
+                internal_order_id=internal_order_id, amount=display_amount, currency=currency
             )
             admin_text = f'✅ Возврат {round(amount, 2)} RUB | ID: {backend_order_id} ({internal_order_id}) | User: {user_id}'
         else:
-            notification_for_user_text = f'Заказ <b>{internal_order_id}</b> выполнен частично. Возвращено: {round(amount, 2)} {currency}'
+            notification_for_user_text = messages.partial_order_refund[lang].format(
+                internal_order_id=internal_order_id, amount=display_amount, currency=currency)
             admin_text = f'⚠️ Частичный возврат {round(amount, 2)} RUB | ID: {backend_order_id} ({internal_order_id}) | User: {user_id}'
 
         await bot.send_message(config.ADMIN_ID, admin_text)
@@ -166,45 +186,18 @@ async def return_money_for_canceled_or_partial_order(user_id: int, backend_order
 
 async def update_db(user_id: int, backend_order_id: str, internal_order_id: str, amount: float,
                     order_status: str) -> bool:
-    meta = {
-        "order_id": backend_order_id,
-        "note": f"Refund for {order_status} order"
-    }
-
-    print('🔄 Попытка атомарного возврата денег для заказа', backend_order_id, 'пользователю', user_id)
-    # 1. Пытаемся пометить в базе, что деньги возвращены (атомарно)
-    # return_money_for_current_order должна использовать find_one_and_update с условием is_money_returned: {'$ne': True}
-    new_balance = await orders.return_money_for_current_order(user_id, backend_order_id, amount)
-
-    if new_balance is None:
-        print('⚠️ Возврат денег не выполнен для заказа', backend_order_id,)
-        return False  # Денег не дали (уже были возвращены)
-
-    # 2. Только если деньги реально начислились, обновляем очередь и транзакции
-    try:
-        print('✅ Помечаю заказ как возвращенный в главной очереди:', internal_order_id)
-        order_item = await orders_queue.get(internal_order_id)
-        if order_item:
-            print('Заказ найден в главной очереди, обновляю статус и флаг is_money_returned')
-            order_item.order_status = OrderStatus.CANCELED if order_status in ['Canceled',
-                                                                               'Fail'] else OrderStatus.PARTIAL
-            order_item.is_money_returned = True
-            await orders_queue.update(order_item)
-        else:
-            print('❌ Заказ не найден в главной очереди:', internal_order_id)
-    except Exception:
-        print('❌ Ошибка при обновлении главной очереди в функции update_db, внутренний ID заказа:', internal_order_id)
-        pass
-
-    transaction_item = TransactionItem(
-        user_id=user_id,
-        transaction_type=TransactionType.REFUND,
-        amount=amount,
-        balance_after=new_balance,
-        meta=meta
-    )
-    await transactions.save(transaction_item)
+    balance_after = await orders.return_money_for_current_order(user_id, backend_order_id, amount)
+    if balance_after is None:
+        return False
+    order_item = await orders_queue.get(internal_order_id)
+    if order_item:
+        order_item.order_status = OrderStatus.PARTIAL if order_status == 'Partial' else OrderStatus.CANCELED
+        order_item.is_money_returned = True
+        order_item.refund_state = 'done'
+        order_item.refund_amount_rub = amount
+        await orders_queue.update(order_item)
     return True
+
 #
 # async def update_db(user_id: int, backend_order_id: str, internal_order_id: str, amount: float, order_status: str):
 #     meta = {
@@ -277,7 +270,16 @@ async def remove_orders_to_history_and_return_money_for_canceled_orders(user_id:
             continue
 
         # 3. Успешно завершенные — сразу в архив
-        else:
+        elif status == 'Completed':
+            order_info = await orders.get_order_info(user_id, order_id, current_orders=True) or {}
+            if is_subscription_order(order_id, order_info):
+                try:
+                    count = usd.decimal_amount(order_status_info.get('orders_count'))
+                    posts = usd.decimal_amount(order_info.get('subscription_posts'))
+                except ValueError:
+                    continue
+                if posts <= 0 or count != posts:
+                    continue
             await orders.move_orders_to_archive(user_id, order_id)
             print(f'📦 Order {order_id} (Completed) moved to archive.')
 
@@ -315,6 +317,8 @@ async def remove_orders_to_history_and_return_money_for_canceled_orders(user_id:
 async def update_statuses(user_id: int, order_statuses: dict):
     status_mapping = {
         'In progress': OrderStatus.IN_PROGRESS,
+        'Processing': OrderStatus.IN_PROGRESS,
+        'Pending': OrderStatus.PENDING,
         'Completed': OrderStatus.COMPLETED,
         'Awaiting': OrderStatus.AWAITING,
         'Canceled': OrderStatus.CANCELED,
@@ -325,25 +329,15 @@ async def update_statuses(user_id: int, order_statuses: dict):
     }
 
     for backend_order_id, order_status_info in order_statuses.items():
-        raw_status = order_status_info['status']
-
-        status: OrderStatus = status_mapping.get(raw_status)
+        raw_status = order_status_info.get('status')
+        status = status_mapping.get(raw_status)
+        if status is None:
+            continue
 
 
         # Update in main orders queue
         internal_order_id = await orders.get_internal_order_id_by_backend_order_id(user_id, backend_order_id)
         print('internal_order_id:', internal_order_id, 'backend_order_id:', backend_order_id, 'status:', status)
-        order_item = await orders_queue.get(internal_order_id)
-
-        if order_item:
-            print('✅Found order_item in main queue')
-            order_item.order_status = status
-            await orders_queue.update(order_item)
-
-            # Update in user's orders
-            order_item = await orders_queue.get(internal_order_id)
-            await orders.update_active_order(backend_order_id, order_item)
-
-        else:
-            print('❌ Order item not found in main queue')
-            await orders.update_order_status(backend_order_id, status)
+        if internal_order_id:
+            await orders_queue.update_status(internal_order_id, user_id, status)
+        await orders.update_order_status(user_id, backend_order_id, status)

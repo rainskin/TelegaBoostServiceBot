@@ -1,9 +1,10 @@
-import datetime
+from uuid import uuid4
 
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.storage.base import StorageKey
 
 import config
+from busines_logic.process_orders.standard_order import get_subscription_posts_min
 from core.db import orders, users, admin
 from core.db.models.order_item import OrderItem
 from core.db.main_orders_queue import orders_queue
@@ -14,21 +15,6 @@ from loader import bot
 from utils import callback_templates, states, api
 
 template = callback_templates.services()
-SUBSCRIPTION_SERVICE_262_ID = '262'
-DEFAULT_SUBSCRIPTION_POSTS_MIN = 1
-SUBSCRIPTION_SERVICE_262_POSTS_MIN = 3
-
-
-def normalize_service_id(service_id: int | str) -> str:
-    return str(service_id)
-
-
-def get_subscription_posts_min(service_id: int, provider_service_type: str) -> int:
-    if provider_service_type != api.SUBSCRIPTIONS_PROVIDER_SERVICE_TYPE:
-        return DEFAULT_SUBSCRIPTION_POSTS_MIN
-    if normalize_service_id(service_id) == SUBSCRIPTION_SERVICE_262_ID:
-        return SUBSCRIPTION_SERVICE_262_POSTS_MIN
-    return DEFAULT_SUBSCRIPTION_POSTS_MIN
 
 
 async def start_creating_new_order(lang, key: StorageKey, state: FSMContext, service_info):
@@ -38,7 +24,7 @@ async def start_creating_new_order(lang, key: StorageKey, state: FSMContext, ser
     rate = service_info['rate']
     min_count = service_info['min_count']
     max_count = service_info['max_count']
-    provider_service_type = service_info.get('provider_service_type', api.DEFAULT_PROVIDER_SERVICE_TYPE)
+    provider_service_type = service_info.get('provider_service_type') or api.DEFAULT_PROVIDER_SERVICE_TYPE
     subscription_posts_min = get_subscription_posts_min(service_id, provider_service_type)
 
     if provider_service_type == api.SUBSCRIPTIONS_PROVIDER_SERVICE_TYPE:
@@ -51,15 +37,19 @@ async def start_creating_new_order(lang, key: StorageKey, state: FSMContext, ser
     service_msg = await bot.send_message(key.chat_id, msg)
     await storage.set_data(
         key,
-        service_id=service_id,
-        service_name=service_name,
-        provider_service_type=provider_service_type,
-        subscription_posts_min=subscription_posts_min,
-        old_rate=old_rate,
-        rate=rate,
-        min_value=min_count,
-        max_value=max_count,
-        canceling_is_available=service_info.get('canceling_is_available'),
+        order_draft={
+            'draft_id': uuid4().hex,
+            'service_type': ServiceType.STANDARD.value,
+            'service_id': service_id,
+            'service_name': service_name,
+            'provider_service_type': provider_service_type,
+            'subscription_posts_min': subscription_posts_min,
+            'old_rate': old_rate,
+            'rate': rate,
+            'min_value': int(min_count),
+            'max_value': int(max_count),
+            'canceling_is_available': service_info.get('canceling_is_available'),
+        },
         service_msg_ids=[service_msg.message_id],
     )
     await state.set_state(next_state)

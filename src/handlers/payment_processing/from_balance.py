@@ -14,16 +14,16 @@ from core.storage import storage
 from enums.orders.order_status import OrderStatus
 from enums.orders.payment_methods import PaymentMethod
 from enums.transaction_type import TransactionType
-from loader import dp, bot
+from loader import bot, dp
 from utils import navigation
+from utils.currencies import usd
 from utils.keyboards import navigation_kb
 from utils.states import Payment
-
 
 # TODO: удалить старый закомментированный код после проверки работоспособности нового
 
 # @dp.callback_query(F.data == 'payment_method_internal_balance', Payment.choosing_method)
-# async def _(query: types.CallbackQuery, state: FSMContext):
+# async def pay_from_balance(query: types.CallbackQuery, state: FSMContext):
 #     print('Processing payment from internal balance...')
 #     user_id = query.from_user.id
 #     chat_id = query.message.chat.id
@@ -61,15 +61,26 @@ from utils.states import Payment
 
 
 @dp.callback_query(F.data == 'payment_method_internal_balance', Payment.choosing_method)
-async def _(query: types.CallbackQuery, state: FSMContext):
+async def pay_from_balance(query: types.CallbackQuery, state: FSMContext):
+    if query.message is None or isinstance(query.message, types.InaccessibleMessage):
+        await query.answer()
+        return
     user_id = query.from_user.id
     chat_id = query.message.chat.id
     key = StorageKey(bot.id, chat_id, user_id)
-    lang = await users.get_user_lang(user_id)
+    lang = await users.get_user_lang(user_id) or 'ru'
     data = await storage.get_data(key)
+    if (chat_id != user_id or data.get('payment_purpose') != 'order'
+            or data.get('payment_message_id') != query.message.message_id
+            or not data.get('internal_order_id')):
+        await query.answer(messages.action_is_not_available[lang], show_alert=True)
+        return
     internal_order_id = data['internal_order_id']
     message_with_order_info_id = data.get('message_with_order_info_id')
     order_item = await orders_queue.get(internal_order_id)
+    if not order_item or order_item.user_id != user_id:
+        await query.answer(messages.action_is_not_available[lang], show_alert=True)
+        return
     total_amount: float = order_item.total_amount
 
     if order_item.deleted:
@@ -77,12 +88,20 @@ async def _(query: types.CallbackQuery, state: FSMContext):
         await query.message.delete()
         return
 
-    currency = 'RUB'
+    currency, display_rate = await usd.display_context(user_id)
     await query.answer()
     user_balance = await users.get_balance(user_id)
     if user_balance >= total_amount:
 
-        await pay_order(user_id, order_item)
+        try:
+            paid = await pay_order(user_id, order_item)
+        except ValueError:
+            await query.message.answer(messages.action_is_not_available[lang])
+            return
+        if not paid:
+            await query.message.answer(not_enough_money[lang].format(
+                current_balance=usd.from_rub(await users.get_balance(user_id), display_rate), currency=currency))
+            return
         await place_paid_order(order_item)
 
         await query.message.answer(messages.order_is_paid[lang].format(internal_order_id=internal_order_id))
@@ -98,34 +117,55 @@ async def _(query: types.CallbackQuery, state: FSMContext):
         await navigation.return_to_menu(user_id, state)
 
     else:
-        await query.message.answer(not_enough_money[lang].format(current_balance=user_balance, currency=currency),
+        await query.message.answer(not_enough_money[lang].format(current_balance=usd.from_rub(user_balance, display_rate), currency=currency),
                                    reply_markup=navigation_kb.balance_recharge_button(lang).as_markup())
 
 
 @dp.callback_query(F.data == 'payment_method_internal_balance')
 async def _(query: types.CallbackQuery):
     user_id = query.from_user.id
-    lang = await users.get_user_lang(user_id)
+    lang = await users.get_user_lang(user_id) or 'ru'
 
     await query.answer(messages.action_cannot_be_performed[lang], show_alert=True)
-    await query.message.delete()
+    if query.message is not None and not isinstance(query.message, types.InaccessibleMessage):
+        await query.message.delete()
 
 
 async def pay_order(user_id: int, order: OrderItem):
-    user_balance = await users.get_balance(user_id)
-    meta = {
-        'internal_order_id': order.internal_order_id,
-        'payment_method': PaymentMethod.FROM_BALANCE.value,
-    }
-    transaction_item = TransactionItem(
-        user_id=user_id,
-        transaction_type=TransactionType.PAYMENT,
-        amount=-abs(order.total_amount),
-        balance_after=round((user_balance - order.total_amount), 2),
-        meta=meta
-    )
-    await transactions.save(transaction_item)
-    new_balance = round((user_balance - order.total_amount), 2)
-    await users.update_balance(user_id, new_balance)
+    if order.user_id != user_id or order.deleted:
+        raise ValueError('Order owner or state mismatch')
+    saved = await orders_queue.get(order.internal_order_id)
+    if not saved or saved.user_id != user_id or saved.deleted:
+        raise ValueError('Order unavailable')
+    if saved.order_status == OrderStatus.PAID:
+        order.order_status = OrderStatus.PAID
+        return True
+    if saved.order_status in (OrderStatus.PENDING, OrderStatus.IN_PROGRESS,
+                              OrderStatus.COMPLETED, OrderStatus.PARTIAL):
+        return False
+    if saved.order_status not in (OrderStatus.UNPAID, OrderStatus.AWAITING):
+        raise ValueError('Order is not payable')
+    if (usd.money(saved.total_amount) <= 0 or usd.money(saved.amount_without_commission) < 0
+            or usd.money(saved.total_amount) < usd.money(saved.amount_without_commission)):
+        raise ValueError('Order does not cover its recorded cost')
+    if saved.backend_order_id or saved.provider_submission_state:
+        raise ValueError('Order is already submitted')
+    claimed = await orders_queue.claim_payment(order.internal_order_id, user_id)
+    if not claimed:
+        raise ValueError('Order payment is unavailable')
+    amount = float(usd.money(claimed.total_amount))
+    operation_id = f'order:{claimed.internal_order_id}'
+    receipt = await users.debit_once(user_id, amount, operation_id, claimed.payment_attempt)
+    if receipt is None:
+        await orders_queue.rollback_payment(claimed.internal_order_id, user_id, claimed.payment_attempt)
+        return False
+    await transactions.save_credit_once(TransactionItem(
+        user_id=user_id, transaction_type=TransactionType.PAYMENT,
+        amount=-amount, balance_after=receipt['balance_after'],
+        meta={'internal_order_id': claimed.internal_order_id,
+              'payment_method': PaymentMethod.FROM_BALANCE.value},
+    ), operation_id)
+    await orders_queue.complete_payment(claimed.internal_order_id, user_id, claimed.payment_attempt)
+    order.total_amount = amount
     order.order_status = OrderStatus.PAID
-    await orders_queue.update(order)
+    return True

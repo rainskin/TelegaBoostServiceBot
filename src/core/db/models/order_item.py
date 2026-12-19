@@ -29,6 +29,12 @@ class OrderItem(BaseModel):
     order_status: OrderStatus = OrderStatus.UNPAID
     deleted: bool = False
     is_money_returned: bool = False
+    payment_started: bool = False
+    payment_attempt: str | None = None
+    execution_queue_state: str | None = None
+    provider_submission_state: str | None = None
+    refund_amount_rub: float | None = None
+    refund_state: str | None = None
 
     def __init__(
         self,
@@ -55,6 +61,12 @@ class OrderItem(BaseModel):
         order_status: OrderStatus = OrderStatus.UNPAID,
         deleted: bool = False,
         is_money_returned: bool = False,
+        payment_started: bool = False,
+        payment_attempt: str | None = None,
+        execution_queue_state: str | None = None,
+        provider_submission_state: str | None = None,
+        refund_amount_rub: float | None = None,
+        refund_state: str | None = None,
     ):
         # передаём все аргументы в pydantic.BaseModel
         super().__init__(
@@ -81,5 +93,11 @@ class OrderItem(BaseModel):
             order_status=order_status,
             deleted=deleted,
             is_money_returned=is_money_returned,
+            payment_started=payment_started,
+            payment_attempt=payment_attempt,
+            execution_queue_state=execution_queue_state,
+            provider_submission_state=provider_submission_state,
+            refund_amount_rub=refund_amount_rub,
+            refund_state=refund_state,
         )
 

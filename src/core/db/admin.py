@@ -1,7 +1,12 @@
 from datetime import datetime
+
+from pymongo.errors import DuplicateKeyError
+
 import loader
 from core.db import orders
+from core.db.main_orders_queue import orders_queue
 from core.db.models.order_item import OrderItem
+from enums.orders.order_status import OrderStatus
 
 
 class Admin:
@@ -19,6 +24,18 @@ class Admin:
 
     async def init(self):
         """Инициализация начальных документов в БД"""
+        await self.collection.create_index('payments_queue', unique=True,
+                                           partialFilterExpression={'payments_queue': True})
+        try:
+            await self.collection.update_one(
+                {'payments_queue': True},
+                {'$setOnInsert': {'payments': {}, 'successful_payments': {}, 'failed_payments': {}}},
+                upsert=True,
+            )
+        except DuplicateKeyError:
+            if not await self.collection.find_one({'payments_queue': True}):
+                raise
+
         await self.collection.update_one(
             {'orders_for_execution': True},
             {'$setOnInsert': {'orders': {}}},
@@ -63,6 +80,12 @@ class Admin:
             upsert=True
         )
 
+        for field, default in (('usd_rate_margin_rub', 2.0), ('usd_to_rub_rate_override', None)):
+            await self.collection.update_one(
+                {'exchange_rates': True, field: {'$exists': False}},
+                {'$set': {field: default}},
+            )
+
     async def is_maintenance_mode(self) -> bool:
         doc = await self.collection.find_one({'shop_settings': True})
         return doc.get('maintenance_mode', False) if doc else False
@@ -106,15 +129,19 @@ class Admin:
 
     async def get_orders_queue(self) -> dict | None:
         doc = await self.collection.find_one({'order_queue': True})
-        return doc.get('orders') if doc else None
+        legacy = doc.get('orders', {}) if doc else {}
+        return {**legacy, **await orders_queue.get_execution_queue('queued')}
 
     async def move_orders_to_execution_queue(self, _orders: dict):
         for order_id, order_info in _orders.items():
-            await self.collection.update_one(
-                {'orders_for_execution': True},
-                {'$set': {f'orders.{order_id}': order_info}},
-                upsert=True
-            )
+            saved = await orders_queue.get(order_id)
+            if not saved:
+                await self.collection.update_one({'orders_for_execution': True},
+                                                 {'$set': {f'orders.{order_id}': order_info}}, upsert=True)
+            else:
+                if saved.execution_queue_state is None and saved.order_status in (OrderStatus.PAID, OrderStatus.PENDING):
+                    await orders.add_not_accepted_order(saved)
+                await orders_queue.publish_for_execution(order_id, 'execution')
             await self.collection.update_one(
                 {'order_queue': True},
                 {'$unset': {f'orders.{order_id}': ''}}
@@ -123,27 +150,40 @@ class Admin:
     async def put_order_to_queue(self, order_item: OrderItem):
         order_item.updated_at = datetime.now().strftime(self.default_datetime_format)
         internal_order_id = order_item.internal_order_id
-        await self.collection.update_one({'order_queue': True}, {'$set': {
-            f'orders.{internal_order_id}': order_item.dict()
-        }}, upsert=True)
-
         await orders.add_not_accepted_order(order_item)
+        await orders_queue.publish_for_execution(internal_order_id, 'queued')
 
     async def get_orders_for_execution(self) -> dict | None:
         doc = await self.collection.find_one({'orders_for_execution': True})
-        return doc.get('orders') if doc else None
+        legacy = doc.get('orders', {}) if doc else {}
+        unresolved = {}
+        for order_id, order_info in legacy.items():
+            saved = await orders_queue.get(order_id)
+            if not saved:
+                unresolved[order_id] = order_info
+                continue
+            if saved.execution_queue_state is None and saved.order_status in (OrderStatus.PAID, OrderStatus.PENDING, OrderStatus.FAIL):
+                await orders.add_not_accepted_order(saved)
+            await orders_queue.publish_for_execution(order_id, 'execution')
+            await self.collection.update_one({'orders_for_execution': True}, {'$unset': {f'orders.{order_id}': ''}})
+        return {**unresolved, **await orders_queue.get_execution_queue('execution')}
 
     # check check check
     async def is_order_in_execution_queue(self, order_id: str):
+        saved = await orders_queue.get(order_id)
+        if saved and saved.execution_queue_state is not None:
+            return saved.execution_queue_state == 'execution'
         doc = await self.collection.find_one({'orders_for_execution': True}, {'orders': 1})
         if not doc: return False
         _orders = doc.get('orders', {})
         return order_id in _orders
 
     async def remove_order_from_main_queue(self, order_id: str):
+        await orders_queue.close_execution_queue(order_id)
         await self.collection.update_one({'order_queue': True}, {'$unset': {f'orders.{order_id}': ""}})
 
     async def remove_order_from_execution_queue(self, order_id: str):
+        await orders_queue.close_execution_queue(order_id)
         await self.collection.update_one({'orders_for_execution': True}, {'$unset': {f'orders.{order_id}': ""}})
 
     async def save_payment(self, payment_id: str, payment_info: dict):
@@ -157,15 +197,22 @@ class Admin:
         update_fields = {f'payments.{payment_id}.status': status}
         if telegram_payment_charge_id is not None:
             update_fields[f'payments.{payment_id}.telegram_payment_charge_id'] = telegram_payment_charge_id
-        await self.collection.update_one({'payments_queue': True}, {'$set': update_fields})
+        await self.collection.update_one(
+            {'payments_queue': True, f'payments.{payment_id}.user_id': {'$exists': True}},
+            {'$set': update_fields},
+        )
 
     async def move_to_successful_payments(self, payment_id: str):
         doc = await self.collection.find_one({'payments_queue': True}, {'payments': 1})
         if not doc or payment_id not in doc.get('payments', {}): return
         payment_info = doc['payments'][payment_id]
+        if payment_info.get('status') not in ('success', 'successful') or 'user_id' not in payment_info:
+            return
         payment_info['status_update_date'] = datetime.now().strftime(self.default_datetime_format)
         await self.collection.update_one(
-            {'payments_queue': True},
+            {'payments_queue': True, f'payments.{payment_id}.user_id': payment_info['user_id'],
+             f'payments.{payment_id}.status': {'$in': ['success', 'successful']},
+             f'successful_payments.{payment_id}': {'$exists': False}},
             {
                 '$set': {f'successful_payments.{payment_id}': payment_info},
                 '$unset': {f'payments.{payment_id}': ""}
@@ -186,21 +233,66 @@ class Admin:
         )
 
     async def is_not_paid(self, payment_id: str):
-        doc = await self.collection.find_one({'payments_queue': True}, {'payments': 1})
-        if not doc:
-            return True
-
-        payment = doc.get('payments', {}).get(payment_id)
-
+        payment = await self.get_payment_info(payment_id)
         if not payment:
-            return True
+            return False
 
         status = payment.get('status')
-        return status not in ['success', 'hold']
+        return status not in ['success', 'successful', 'hold']
 
     async def get_payment_info(self, payment_id: str):
         doc = await self.collection.find_one({'payments_queue': True}, {'payments': 1})
-        return doc.get('payments', {}).get(payment_id) if doc else None
+        payment = doc.get('payments', {}).get(payment_id) if doc else None
+        if payment is not None:
+            return payment
+        doc = await self.collection.find_one(
+            {'payments_queue': True}, {f'successful_payments.{payment_id}': 1}
+        )
+        return doc.get('successful_payments', {}).get(payment_id) if doc else None
+
+    async def prepare_payment_settlement(self, payment_id: str, settlement: dict):
+        await self.collection.update_one(
+            {'payments_queue': True, f'payments.{payment_id}': {'$exists': True},
+             f'payments.{payment_id}.settlement': {'$exists': False}},
+            {'$set': {f'payments.{payment_id}.settlement': settlement}},
+        )
+        payment = await self.get_payment_info(payment_id)
+        return payment.get('settlement') if payment else None
+
+    async def bind_telegram_charge(self, charge_id: str, payment_id: str, user_id: int) -> bool:
+        """A Telegram charge may fund exactly one invoice, also across restarts."""
+        from hashlib import sha256
+
+        from pymongo import ReturnDocument
+
+        if not charge_id or not charge_id.strip():
+            return False
+        collection = loader.db['payment_charge_receipts']
+        identity = {'payment_id': payment_id, 'user_id': user_id, 'telegram_payment_charge_id': charge_id}
+        doc = await collection.find_one_and_update(
+            {'_id': sha256(charge_id.encode()).hexdigest()},
+            {'$setOnInsert': identity}, upsert=True, return_document=ReturnDocument.AFTER,
+        )
+        return bool(doc and doc.get('payment_id') == payment_id and doc.get('user_id') == user_id)
+
+    async def reserve_stars_checkout(self, payment_id: str, query_id: str,
+                                     user_id: int, currency: str, amount: int) -> bool:
+        """Only one checkout may be approved for an invoice; retrying its ID is safe."""
+        from pymongo import ReturnDocument
+
+        if not query_id or currency != 'XTR':
+            return False
+        path = f'payments.{payment_id}'
+        doc = await self.collection.find_one_and_update(
+            {'payments_queue': True, f'{path}.user_id': user_id,
+             f'{path}.currency': 'XTR', f'{path}.amount_original': amount,
+             f'{path}.status': {'$nin': ['success', 'successful']},
+             '$or': [{f'{path}.pre_checkout_id': {'$exists': False}},
+                     {f'{path}.pre_checkout_id': query_id}]},
+            {'$set': {f'{path}.pre_checkout_id': query_id, f'{path}.status': 'hold'}},
+            return_document=ReturnDocument.AFTER,
+        )
+        return doc is not None
 
     async def get_referral_deposit_reward(self):
         doc = await self.collection.find_one({'shop_settings': True})
@@ -209,7 +301,7 @@ class Admin:
 
 # Экземпляр класса
 admin = Admin()
-from typing import Optional, Any
+from typing import Any, Optional
 
 
 def build_payment_info(

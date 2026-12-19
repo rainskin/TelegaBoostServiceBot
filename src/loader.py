@@ -3,6 +3,7 @@ import pymongo
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
+from aiogram.fsm.storage.memory import SimpleEventIsolation
 
 from config import BOT_TOKEN, MONGO_URL, MONGO_DB_NAME
 
@@ -23,7 +24,7 @@ async def init_db():
     db_orders = db['orders']
 
 
-dp: Dispatcher = Dispatcher()
+dp: Dispatcher = Dispatcher(events_isolation=SimpleEventIsolation())
 
 default = DefaultBotProperties(parse_mode=ParseMode.HTML, link_preview_is_disabled=True)
 bot: Bot = Bot(BOT_TOKEN, default=default)

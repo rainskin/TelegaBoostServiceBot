@@ -1,7 +1,9 @@
 import asyncio
 
 from busines_logic.order_managment import update_status_of_orders
-from busines_logic.order_managment.take_into_work import try_take_orders_into_work_repeatedly
+from busines_logic.order_managment.take_into_work import (
+    try_take_orders_into_work_repeatedly,
+)
 
 
 def _log_task_result(task: asyncio.Task, task_name: str):
@@ -23,6 +25,10 @@ def _create_logged_task(coro, task_name: str):
 
 
 async def start():
+    from busines_logic.order_managment.place_paid_orders_to_que import (
+        try_place_paid_orders_repeatedly,
+    )
+
     _create_logged_task(try_take_orders_into_work_repeatedly(cooldown=60), 'take_orders_into_work')
     _create_logged_task(update_status_of_orders.run_repeatedly(cooldown=600), 'update_status_of_orders')
-    # _create_logged_task(try_place_paid_orders_repeatedly(cooldown=10), 'try_place_paid_orders')
+    _create_logged_task(try_place_paid_orders_repeatedly(cooldown=10), 'try_place_paid_orders')

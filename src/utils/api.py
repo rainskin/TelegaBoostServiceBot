@@ -1,5 +1,6 @@
 import html
 import json
+from decimal import Decimal, InvalidOperation, ROUND_FLOOR
 from typing import List, Dict, Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -283,9 +284,15 @@ async def get_account_balance():
     method = 'balance'
     url = f'{BASE_URL}{method}&key={API_TOKEN}'
     response = await make_request(url, source_name='get_balance')
-    current_balance: str = response['balance']
-
-    return round(float(current_balance), 2)
+    if not isinstance(response, dict) or response.get('currency') != 'RUB':
+        raise ValueError('Provider balance currency must be RUB')
+    try:
+        current_balance = Decimal(str(response['balance']))
+        if not current_balance.is_finite() or current_balance < 0:
+            raise ValueError('Invalid provider balance')
+        return float(current_balance.quantize(Decimal('0.01'), rounding=ROUND_FLOOR))
+    except (KeyError, InvalidOperation, TypeError):
+        raise ValueError('Invalid provider balance') from None
 
 
 async def get_available_categories():
@@ -441,7 +448,7 @@ async def create_new_order(
 
     url = _build_api_url(method, params)
 
-    response = await make_request(url, source_name='create_new_order', raise_http_error=True)
+    response = await make_request(url, retries=1, source_name='create_new_order', raise_http_error=True)
 
     if response is None:
         return None  # если все ретраи упали — возвращаем None, дальше решаешь как обработать

@@ -4,10 +4,12 @@ from typing import Dict
 from core.db import orders
 from core.localisation.texts import messages
 from core.localisation.texts.messages import translate_status_key
+from utils.currencies import usd
 
 
 async def get_order_status_text(user_id: int, lang: str, _orders: Dict[str, dict]) -> str:
 
+    currency, display_rate = await usd.display_context(user_id)
     internal_order_ids, backend_order_ids, orders_info = [], [], []
     msgs = []
 
@@ -31,6 +33,7 @@ async def get_order_status_text(user_id: int, lang: str, _orders: Dict[str, dict
                 internal_order_ids.append(value)
             if key == 'total_amount':
                 key = 'charge'
+                value = f'{usd.from_rub(value, display_rate):.2f} {currency}'
             if key in translate_status_key.keys():
                 key = messages.translate_order_status_key(key, lang)
             else:

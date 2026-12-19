@@ -33,11 +33,11 @@ balance_recharge_limits = {
 balance_recharge_commission_info = {
     'ru': "<b>Комиссия на пополнение:</b> {topup_commission}%\n"
           "_____\n"
-          "<b>От 500 руб</b> можно пополнить баланс <b>без комиссии</b> через поддержку: {support_contact}",
+          "<b>От {support_minimum} {currency}</b> можно пополнить баланс <b>без комиссии</b> через поддержку: {support_contact}",
 
     'en': "<b>Top-up commission:</b> {topup_commission}%\n"
           "_____\n"
-          "<b>From 500 RUB</b> you can top up your balance <b>without commission</b> via support: {support_contact}",
+          "<b>From {support_minimum} {currency}</b> you can top up your balance <b>without commission</b> via support: {support_contact}",
 }
 balance_recharge_input_amount = {'ru': "Минимальная сумма для пополнения - "
                                        "<b>{minimal_recharge_amount} {currency}</b>\n\n"
@@ -82,8 +82,8 @@ balance_recharge_successfully_paid = {
     'en': "The balance has been successfully replenished with <b>{amount} {currency}</b>"}
 
 manual_balance_deposit_received = {
-    'ru': '➕Вам начислен баланс: <b>{amount} руб</b>',
-    'en': '➕Your balance has been credited: <b>{amount} RUB</b>',
+    'ru': '➕Вам начислен баланс: <b>{amount} {currency}</b>',
+    'en': '➕Your balance has been credited: <b>{amount} {currency}</b>',
 }
 
 balance_recharge_invoice_title = {
@@ -222,15 +222,15 @@ not_accepted_subscription_order_status = {
           '<b>Ссылка:</b> {url}\n'
           '<b>Постов:</b> {posts}\n'
           '<b>Просмотров на пост:</b> от {min_views} до {max_views}\n'
-          '<b>Расчетное количество:</b> {quantity}\n'
-          '<b>Сумма:</b> {total_amount}',
+          '<b>Оплаченное количество:</b> {quantity}\n'
+          '<b>Зарезервировано:</b> {total_amount}',
 
     'en': '<b>Order {order_id}</b>\n\n'
           '<b>Link:</b> {url}\n'
           '<b>Posts:</b> {posts}\n'
           '<b>Views per post:</b> from {min_views} to {max_views}\n'
-          '<b>Calculated quantity:</b> {quantity}\n'
-          '<b>Amount:</b> {total_amount}',
+          '<b>Paid quantity:</b> {quantity}\n'
+          '<b>Reserved amount:</b> {total_amount}',
 }
 
 action_is_not_available = {
@@ -340,9 +340,9 @@ maintenance_mode = {
 
 
 def get_plan_info_text(lang: str, name, description: str, service_info: dict, hot_offer=False):
-    currency = 'RUB'
+    currency = service_info.get('display_currency', 'RUB')
 
-    rate = service_info['rate']
+    rate = service_info.get('display_rate', service_info['rate'])
     min_count = service_info['min_count']
     max_count = service_info['max_count']
     canceling_is_available = service_info['canceling_is_available']
@@ -434,16 +434,16 @@ subscription_min_greater_than_max = {
 }
 
 valid_subscription_quantity = {
-    'ru': '💴 <b>Стоимость составит:</b> {total_cost:.2f} {currency}\n\n'
+    'ru': '💴 <b>Сумма для резервирования:</b> {total_cost:.2f} {currency}\n\n'
           '<b>Постов:</b> {posts}\n'
           '<b>Просмотров на пост:</b> от {min_views} до {max_views}\n'
-          '<b>Расчетное количество:</b> {quantity}\n\n'
+          '<b>Максимальное число просмотров:</b> {quantity}\n\n'
           'Если готовы продолжить, нажмите на кнопку ниже\n\n'
           '<i>Или введите новый максимум просмотров для повторного расчёта стоимости</i>',
-    'en': '💴 <b>Total cost will be:</b> {total_cost:.2f} {currency}\n\n'
+    'en': '💴 <b>Amount to reserve:</b> {total_cost:.2f} {currency}\n\n'
           '<b>Posts:</b> {posts}\n'
           '<b>Views per post:</b> from {min_views} to {max_views}\n'
-          '<b>Calculated quantity:</b> {quantity}\n\n'
+          '<b>Maximum total views:</b> {quantity}\n\n'
           "If you're ready to continue, click the button below\n\n"
           '<i>Or enter a new maximum views value to recalculate the cost</i>',
 }
@@ -482,8 +482,8 @@ correct_subscription_url = {
           '<b>🔗 Ссылка:</b> {url}\n'
           '<b>🧾 Постов:</b> {posts}\n'
           '<b>👁 Просмотров на пост:</b> от {min_views} до {max_views}\n'
-          '<b>🧮 Расчетное количество:</b> {quantity}\n'
-          '<b>💴 Сумма: </b> {total_amount:.2f} {currency}\n\n'
+          '<b>🧮 Максимальное число просмотров:</b> {quantity}\n'
+          '<b>💴 Сумма для резервирования: </b> {total_amount:.2f} {currency}\n\n'
           '<i>Если хотите изменить ссылку, отправьте новую ссылку в следующем сообщении</i>\n\n'
           '➕ Для <b>оформления заказа</b> нажмите на соответствующую кнопку ниже',
 
@@ -492,8 +492,8 @@ correct_subscription_url = {
           '<b>🔗 URL:</b> {url}\n'
           '<b>🧾 Posts:</b> {posts}\n'
           '<b>👁 Views per post:</b> from {min_views} to {max_views}\n'
-          '<b>🧮 Calculated quantity:</b> {quantity}\n'
-          '<b>💴 Total: </b> {total_amount:.2f} {currency}\n\n'
+          '<b>🧮 Maximum total views:</b> {quantity}\n'
+          '<b>💴 Amount to reserve: </b> {total_amount:.2f} {currency}\n\n'
           '<i>If you want to change the URL, send the new URL in the next message</i>\n\n'
           '➕ To <b>place the order</b>, click the corresponding button below',
 }
@@ -628,3 +628,108 @@ def translate_order_status_key(key: str, lang: str) -> str:
 
 def translate_current_order_status(status: str, lang: str) -> str:
     return current_order_status[status][lang]
+
+
+choose_currency = {
+    'ru': 'Выберите валюту',
+    'en': 'Choose a currency',
+}
+currency_changed = {'ru': 'Валюта изменена', 'en': 'Currency changed'}
+invalid_payment_invoice = {
+    'ru': 'Счёт недействителен или уже оплачен. Создайте новое пополнение.',
+    'en': 'The invoice is invalid or already paid. Create a new top-up.',
+}
+currency_rate_unavailable = {
+    'ru': 'Курс USD временно недоступен. Попробуйте позже или выберите RUB.',
+    'en': 'The USD rate is temporarily unavailable. Try later or select RUB.',
+}
+usd_balance_note = {
+    'ru': 'USD — текущий эквивалент рублёвого баланса; он меняется вместе с курсом.',
+    'en': 'USD is the current equivalent of your RUB balance and changes with the exchange rate.',
+}
+recharge_quote = {
+    'ru': 'К оплате: <b>{input_amount:.2f} {input_currency}</b> ({invoice_amount_rub:.2f} RUB)\n'
+          'Будет зачислено: <b>{credited_amount_display:.2f} {input_currency}</b> '
+          '({credited_amount_rub:.2f} RUB)\n\nКурс: 1 {input_currency} = {conversion_rate} RUB',
+    'en': 'To pay: <b>{input_amount:.2f} {input_currency}</b> ({invoice_amount_rub:.2f} RUB)\n'
+          'To be credited: <b>{credited_amount_display:.2f} {input_currency}</b> '
+          '({credited_amount_rub:.2f} RUB)\n\nRate: 1 {input_currency} = {conversion_rate} RUB',
+}
+recharge_quote_rub = {
+    'ru': 'К оплате: <b>{invoice_amount_rub:.2f} RUB</b>\n'
+          'Будет зачислено: <b>{credited_amount_rub:.2f} RUB</b>',
+    'en': 'To pay: <b>{invoice_amount_rub:.2f} RUB</b>\n'
+          'To be credited: <b>{credited_amount_rub:.2f} RUB</b>',
+}
+
+
+def get_recharge_quote_text(lang, quote):
+    template = recharge_quote_rub if quote['input_currency'] == 'RUB' else recharge_quote
+    return template[lang].format(**quote)
+
+
+card_rub_invoice = {
+    'ru': 'Счёт на сайте выставляется в RUB.',
+    'en': 'The invoice on the payment website is issued in RUB.',
+}
+referral_reward_received = {
+    'ru': 'Вам начислено <b>{amount:.2f} {currency}</b>. Вознаграждение за пополнение рефералом.',
+    'en': 'You received <b>{amount:.2f} {currency}</b> for a referral top-up.',
+}
+partial_order_refund = {
+    'ru': 'Заказ <b>{internal_order_id}</b> выполнен частично. Возвращено: {amount:.2f} {currency}',
+    'en': 'Order <b>{internal_order_id}</b> was partially completed. Refunded: {amount:.2f} {currency}',
+}
+manual_deposit_currency = {'ru': 'Выберите валюту полученной суммы:', 'en': 'Choose the received currency:'}
+manual_deposit_amount = {'ru': 'Введите сумму в {currency}:', 'en': 'Enter the amount in {currency}:'}
+manual_deposit_quote = {
+    'ru': 'Получено: {input_amount:.2f} {input_currency}\nКурс: {conversion_rate} RUB\n'
+          'Будет зачислено: {credited_amount_rub:.2f} RUB',
+    'en': 'Received: {input_amount:.2f} {input_currency}\nRate: {conversion_rate} RUB\n'
+          'To be credited: {credited_amount_rub:.2f} RUB',
+}
+manual_deposit_quote_rub = {
+    'ru': 'Получено: {input_amount:.2f} RUB\nБудет зачислено: {credited_amount_rub:.2f} RUB',
+    'en': 'Received: {input_amount:.2f} RUB\nTo be credited: {credited_amount_rub:.2f} RUB',
+}
+
+
+def get_manual_deposit_quote_text(lang, quote):
+    template = manual_deposit_quote_rub if quote['input_currency'] == 'RUB' else manual_deposit_quote
+    return template[lang].format(**quote)
+
+
+manual_deposit_flow = {
+    'ru': {
+        'ask_user': 'Введите ID пользователя, которому нужно начислить баланс:',
+        'bad_user': 'ID должен быть положительным числом. Попробуйте снова:',
+        'user_not_found': 'Пользователь с таким ID не найден в базе. Введите другой ID:',
+        'bad_amount': 'Сумма должна быть числом больше 0. Пример: 50 или 50.25',
+        'missing_user': 'Не удалось получить данные пользователя. Начните заново через /admin.',
+        'confirmation': 'Начислить <b>{amount} RUB</b> пользователю {user_link}?\n\nID: <code>{user_id}</code>',
+        'missing_operation': 'Не хватает данных для начисления. Начните заново через /admin.',
+        'error': 'Ошибка при начислении: {error}',
+        'already_processed': 'Операция уже была выполнена ранее.\nПользователь: {user_link}\n'
+                             'Баланс после операции: <b>{balance_after:.2f} RUB</b>',
+        'completed': 'Готово. Начислено <b>{amount} RUB</b> пользователю {user_link}.\n'
+                     'Новый баланс: <b>{balance_after:.2f} RUB</b>',
+        'processed': 'Начисление обработано',
+        'cancelled': 'Начисление отменено.',
+    },
+    'en': {
+        'ask_user': 'Enter the ID of the user to credit:',
+        'bad_user': 'The ID must be a positive number. Try again:',
+        'user_not_found': 'User not found. Enter another ID:',
+        'bad_amount': 'Enter a positive amount, for example 50 or 50.25.',
+        'missing_user': 'User details are missing. Start again with /admin.',
+        'confirmation': 'Credit <b>{amount} RUB</b> to {user_link}?\n\nID: <code>{user_id}</code>',
+        'missing_operation': 'Deposit details are missing. Start again with /admin.',
+        'error': 'Could not credit the balance: {error}',
+        'already_processed': 'This operation was already processed.\nUser: {user_link}\n'
+                             'Balance after the operation: <b>{balance_after:.2f} RUB</b>',
+        'completed': 'Credited <b>{amount} RUB</b> to {user_link}.\n'
+                     'New balance: <b>{balance_after:.2f} RUB</b>',
+        'processed': 'Deposit processed',
+        'cancelled': 'Deposit cancelled.',
+    },
+}

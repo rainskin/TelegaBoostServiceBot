@@ -1,5 +1,7 @@
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
+from core.localisation.texts import buttons
+
 
 def orders_manage():
     builder = InlineKeyboardBuilder()
@@ -29,8 +31,8 @@ def orders_page(page: int, total_pages: int):
     return builder
 
 
-def manual_balance_confirmation():
+def manual_balance_confirmation(lang='ru'):
     builder = InlineKeyboardBuilder()
-    builder.button(text='✅ Подтвердить', callback_data='admin_confirm_balance_deposit')
-    builder.button(text='❌ Отменить', callback_data='admin_cancel_balance_deposit')
+    builder.button(text=buttons.manual_deposit_confirm[lang], callback_data='admin_confirm_balance_deposit')
+    builder.button(text=buttons.manual_deposit_cancel[lang], callback_data='admin_cancel_balance_deposit')
     return builder.adjust(2)

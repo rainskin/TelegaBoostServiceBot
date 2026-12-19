@@ -1,29 +1,34 @@
-import math
-
 from aiogram import types, F
 from aiogram.enums import ContentType
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.storage.base import StorageKey
 
+from busines_logic.process_orders.standard_order import (
+    get_amount_by_rate_and_quantity, calculate_subscription_quantity,
+)
 from core.db import users
 from core.localisation.texts import messages
 from core.storage import storage
+from handlers.new_order.quote import build_price_quote, get_draft, get_subscription_selection
 from loader import dp, bot
-from utils import states
+from utils import states, api
+from utils.currencies import usd
 from utils.keyboards import navigation_kb
 
 
-@dp.message(F.content_type == ContentType.TEXT, states.NewOrder.choosing_quantity)
+@dp.message(F.content_type == ContentType.TEXT, ~F.successful_payment, states.NewOrder.choosing_quantity)
 async def _(msg: types.Message, state: FSMContext):
     user_id = msg.from_user.id
-    lang = await users.get_user_lang(user_id)
+    lang = await users.get_user_lang(user_id) or 'ru'
     chat_id = msg.chat.id
     key = StorageKey(bot.id, chat_id, user_id)
     data = await storage.get_data(key)
-    min_value = data['min_value']
-    max_value = data['max_value']
-    rate = data['rate']
-    old_rate = data['old_rate']
+    draft = get_draft(data, api.DEFAULT_PROVIDER_SERVICE_TYPE)
+    if not draft:
+        await msg.answer(messages.action_is_not_available[lang])
+        return
+    min_value = draft['min_value']
+    max_value = draft['max_value']
     service_msg_ids: list = data['service_msg_ids']
 
     try:
@@ -41,18 +46,21 @@ async def _(msg: types.Message, state: FSMContext):
         service_msg_ids.append(service_msg.message_id)
 
     else:
-        total_amount = get_amount_by_rate_and_quantity(rate, value)
-        amount_without_commission = get_amount_by_rate_and_quantity(old_rate, value)
-        profit = total_amount - amount_without_commission
-        currency = 'RUB'
-        service_msg = await msg.answer(messages.valid_quantity[lang].format(total_cost=total_amount, currency=currency),
+        try:
+            quote = build_price_quote(draft, quantity=value)
+        except ValueError:
+            await msg.answer(messages.action_is_not_available[lang])
+            return
+        currency, display_rate = await usd.display_context(user_id)
+        service_msg = await msg.answer(messages.valid_quantity[lang].format(total_cost=usd.price_from_rub(quote['total_amount'], display_rate), currency=currency),
                                        reply_markup=navigation_kb.order_navigation(lang).as_markup())
         if service_msg_ids:
             await bot.delete_messages(chat_id, service_msg_ids)
             service_msg_ids = []
 
         service_msg_ids.append(service_msg.message_id)
-        await storage.update_data(key, quantity=value, total_amount=total_amount, amount_without_commission=amount_without_commission, profit=profit)
+        await storage.update_data(key, price_quote=dict(quote, quantity_message_id=service_msg.message_id),
+                                  order_confirmation=None)
 
     await storage.update_data(key, service_msg_ids=service_msg_ids)
 
@@ -60,19 +68,20 @@ async def _(msg: types.Message, state: FSMContext):
 def is_valid_quantity(value: int, min_value: int, max_value: int):
     return min_value <= value <= max_value
 
-def get_amount_by_rate_and_quantity(rate: int, quantity: int):
-    return round((quantity * rate / 1000), 2)
 
-
-@dp.message(F.content_type == ContentType.TEXT, states.NewOrder.choosing_subscription_posts)
+@dp.message(F.content_type == ContentType.TEXT, ~F.successful_payment, states.NewOrder.choosing_subscription_posts)
 async def _(msg: types.Message, state: FSMContext):
     user_id = msg.from_user.id
-    lang = await users.get_user_lang(user_id)
+    lang = await users.get_user_lang(user_id) or 'ru'
     chat_id = msg.chat.id
     key = StorageKey(bot.id, chat_id, user_id)
     data = await storage.get_data(key)
+    draft = get_draft(data, api.SUBSCRIPTIONS_PROVIDER_SERVICE_TYPE)
+    if not draft:
+        await msg.answer(messages.action_is_not_available[lang])
+        return
     service_msg_ids: list = data['service_msg_ids']
-    subscription_posts_min = data.get('subscription_posts_min', 1)
+    subscription_posts_min = draft['subscription_posts_min']
 
     try:
         posts = int(msg.text)
@@ -92,21 +101,27 @@ async def _(msg: types.Message, state: FSMContext):
         await storage.update_data(key, service_msg_ids=service_msg_ids)
         return
 
-    service_msg = await msg.answer(messages.ask_subscription_min[lang].format(min_value=data['min_value']))
+    service_msg = await msg.answer(messages.ask_subscription_min[lang].format(min_value=draft['min_value']))
     service_msg_ids.append(service_msg.message_id)
-    await storage.update_data(key, subscription_posts=posts, service_msg_ids=service_msg_ids)
+    await storage.update_data(key, subscription_selection={'draft_id': draft['draft_id'], 'subscription_posts': posts},
+                              price_quote=None, order_confirmation=None, service_msg_ids=service_msg_ids)
     await state.set_state(states.NewOrder.choosing_subscription_min)
 
 
-@dp.message(F.content_type == ContentType.TEXT, states.NewOrder.choosing_subscription_min)
+@dp.message(F.content_type == ContentType.TEXT, ~F.successful_payment, states.NewOrder.choosing_subscription_min)
 async def _(msg: types.Message, state: FSMContext):
     user_id = msg.from_user.id
-    lang = await users.get_user_lang(user_id)
+    lang = await users.get_user_lang(user_id) or 'ru'
     chat_id = msg.chat.id
     key = StorageKey(bot.id, chat_id, user_id)
     data = await storage.get_data(key)
+    draft = get_draft(data, api.SUBSCRIPTIONS_PROVIDER_SERVICE_TYPE)
+    selection = get_subscription_selection(data, draft) if draft else None
+    if not selection:
+        await msg.answer(messages.action_is_not_available[lang])
+        return
     service_msg_ids: list = data['service_msg_ids']
-    min_value = data['min_value']
+    min_value = draft['min_value']
 
     try:
         subscription_min = int(msg.text)
@@ -122,22 +137,28 @@ async def _(msg: types.Message, state: FSMContext):
         await storage.update_data(key, service_msg_ids=service_msg_ids)
         return
 
-    service_msg = await msg.answer(messages.ask_subscription_max[lang].format(max_value=data['max_value']))
+    service_msg = await msg.answer(messages.ask_subscription_max[lang].format(max_value=draft['max_value']))
     service_msg_ids.append(service_msg.message_id)
-    await storage.update_data(key, subscription_min=subscription_min, service_msg_ids=service_msg_ids)
+    await storage.update_data(key, subscription_selection=dict(selection, subscription_min=subscription_min),
+                              price_quote=None, order_confirmation=None, service_msg_ids=service_msg_ids)
     await state.set_state(states.NewOrder.choosing_subscription_max)
 
 
-@dp.message(F.content_type == ContentType.TEXT, states.NewOrder.choosing_subscription_max)
+@dp.message(F.content_type == ContentType.TEXT, ~F.successful_payment, states.NewOrder.choosing_subscription_max)
 async def _(msg: types.Message, state: FSMContext):
     user_id = msg.from_user.id
-    lang = await users.get_user_lang(user_id)
+    lang = await users.get_user_lang(user_id) or 'ru'
     chat_id = msg.chat.id
     key = StorageKey(bot.id, chat_id, user_id)
     data = await storage.get_data(key)
+    draft = get_draft(data, api.SUBSCRIPTIONS_PROVIDER_SERVICE_TYPE)
+    selection = get_subscription_selection(data, draft) if draft else None
+    if not selection or 'subscription_min' not in selection:
+        await msg.answer(messages.action_is_not_available[lang])
+        return
     service_msg_ids: list = data['service_msg_ids']
-    max_value = data['max_value']
-    subscription_min = data['subscription_min']
+    max_value = draft['max_value']
+    subscription_min = selection['subscription_min']
 
     try:
         subscription_max = int(msg.text)
@@ -159,20 +180,22 @@ async def _(msg: types.Message, state: FSMContext):
         await storage.update_data(key, service_msg_ids=service_msg_ids)
         return
 
-    subscription_posts = data['subscription_posts']
-    quantity = calculate_subscription_quantity(subscription_posts, subscription_min, subscription_max)
-    total_amount = get_amount_by_rate_and_quantity(data['rate'], quantity)
-    amount_without_commission = get_amount_by_rate_and_quantity(data['old_rate'], quantity)
-    profit = total_amount - amount_without_commission
-    currency = 'RUB'
+    subscription_posts = selection['subscription_posts']
+    try:
+        quote = build_price_quote(draft, subscription_posts=subscription_posts,
+                                  subscription_min=subscription_min, subscription_max=subscription_max)
+    except ValueError:
+        await msg.answer(messages.action_is_not_available[lang])
+        return
+    currency, display_rate = await usd.display_context(user_id)
 
     service_msg = await msg.answer(
         messages.valid_subscription_quantity[lang].format(
             posts=subscription_posts,
             min_views=subscription_min,
             max_views=subscription_max,
-            quantity=quantity,
-            total_cost=total_amount,
+            quantity=quote['quantity'],
+            total_cost=usd.price_from_rub(quote['total_amount'], display_rate),
             currency=currency,
         ),
         reply_markup=navigation_kb.order_navigation(lang).as_markup(),
@@ -184,14 +207,7 @@ async def _(msg: types.Message, state: FSMContext):
     service_msg_ids.append(service_msg.message_id)
     await storage.update_data(
         key,
-        subscription_max=subscription_max,
-        quantity=quantity,
-        total_amount=total_amount,
-        amount_without_commission=amount_without_commission,
-        profit=profit,
+        price_quote=dict(quote, quantity_message_id=service_msg.message_id),
+        order_confirmation=None,
         service_msg_ids=service_msg_ids,
     )
-
-
-def calculate_subscription_quantity(posts: int, min_views: int, max_views: int) -> int:
-    return math.ceil(posts * ((min_views + max_views) / 2))

@@ -14,18 +14,22 @@ async def test_stars_callback_creates_payment():
     # Настраиваем данные
     mock_user_id = 42
     amount = 100.0
-    amount_with_commission = 105.0
+    amount_with_commission = 95.0
     amount_in_stars = 150
 
     # Мокаем CallbackQuery
     query = MagicMock(spec=CallbackQuery)
     query.from_user = User(id=mock_user_id, is_bot=False, first_name="A")
     query.message = MagicMock(spec=Message)
+    query.message.chat = MagicMock(id=mock_user_id)
+    query.message.message_id = 100
     query.data = 'payment_method_telegram_stars'
 
     # Мокаем хранилища и функции
-    fake_data = {'amount': amount, 'amount_with_commission': amount_with_commission}
+    fake_data = {'invoice_amount_rub': amount, 'credited_amount_rub': amount_with_commission,
+                 'payment_purpose': 'balance_recharge', 'payment_message_id': 100, 'quote_token': 'quote'}
     with patch('handlers.payment_processing.from_telegram_stars.storage.get_data', return_value=fake_data), \
+            patch('handlers.payment_processing.from_telegram_stars.storage.delete_data', new=AsyncMock()), \
             patch('handlers.payment_processing.from_telegram_stars.users.get_user_lang', return_value='ru'), \
             patch('handlers.payment_processing.from_telegram_stars.get_internal_order_id', new=AsyncMock(return_value=123)), \
             patch('handlers.payment_processing.from_telegram_stars.convert_to_stars',
@@ -37,7 +41,7 @@ async def test_stars_callback_creates_payment():
             patch.object(query, 'answer', new=AsyncMock()) as mock_answer, \
             patch.object(query.message, 'delete', new=AsyncMock()) as mock_delete:
         # Выполняем хендлер
-        await handle_payment(query)
+        await handle_payment(query, AsyncMock())
 
         # Проверяем вызовы
         mock_save.assert_awaited_once()
@@ -75,12 +79,14 @@ async def test_successful_payment_handler_flow():
     msg.text = 'Оплата прошла'
 
     # Мокаем возвращаемые данные из storage/admin
-    payment_info = {'payment_url': '999', 'amount_rub': mock_amount_rub}
+    payment_info = {'user_id': mock_user_id, 'payment_url': '999', 'amount_rub': mock_amount_rub,
+                    'currency': 'XTR', 'amount_original': payment.total_amount}
 
     with patch('handlers.payment_processing.from_telegram_stars.admin.get_payment_info',
                return_value=payment_info) as mock_get_info, \
          patch('handlers.payment_processing.from_telegram_stars.users.get_user_lang',
                return_value='ru'), \
+         patch('handlers.payment_processing.from_telegram_stars.admin.bind_telegram_charge', new=AsyncMock(return_value=True)), \
          patch('handlers.payment_processing.from_telegram_stars._add_balance', new=AsyncMock()) as mock_add_balance, \
          patch('handlers.payment_processing.from_telegram_stars.admin.update_payment_status',
                new=AsyncMock()) as mock_update_status, \

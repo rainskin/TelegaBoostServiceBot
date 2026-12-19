@@ -147,12 +147,15 @@ async def take_orders_into_work(orders: dict):
                 subscription_max=order_info.get('subscription_max'),
                 canceling_is_available=order_info.get('canceling_is_available'),
                 order_status=order_info.get('order_status', OrderStatus.PENDING),
+                payment_started=order_info.get('payment_started', False),
+                provider_submission_state=order_info.get('provider_submission_state'),
                 deleted=order_info.get('deleted'),
             )
 
             if ServiceType(order_item.service_type) == ServiceType.TG_STARS:
                 try:
-                    await process_tg_stars_order(order_item)
+                    if not await process_tg_stars_order(order_item):
+                        continue
                     current_balance = await get_ton_balance()
                     text = ("<b>New #Telegram_Stars_Order</b>\n"
                             f"Текущий баланс кошелька {current_balance} TON")
@@ -167,7 +170,8 @@ async def take_orders_into_work(orders: dict):
 
             elif ServiceType(order_item.service_type) == ServiceType.STANDARD:
                 try:
-                    await process_standard_order(order_item)
+                    if not await process_standard_order(order_item):
+                        continue
                     print(f"[take_into_work] Standard order sent to backend: {internal_order_id}")
                 except api.ProviderOrderCreateError as e:
                     order_item.provider_http_status = e.status_code
@@ -237,7 +241,8 @@ async def send_provider_rejection_to_admin(order_item: OrderItem, error: api.Pro
         f"<b>Content-Type:</b> {html.escape(error.content_type or 'unknown')}\n\n"
         f"<b>Response body:</b>\n<pre>{html.escape(error.formatted_body)}</pre>"
     )
-    keyboard = navigation_kb.admin_cancel_broken_order('ru', order_item.internal_order_id).as_markup()
+    keyboard = (navigation_kb.admin_cancel_broken_order('ru', order_item.internal_order_id).as_markup()
+                if order_item.provider_submission_state != 'unknown' else None)
 
     try:
         await bot.send_message(config.ADMIN_ID, message, reply_markup=keyboard)

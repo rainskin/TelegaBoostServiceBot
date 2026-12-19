@@ -1,5 +1,9 @@
 import config
 
+change_currency = {'ru': '💱 Валюта: {currency}', 'en': '💱 Currency: {currency}'}
+manual_deposit_confirm = {'ru': '✅ Подтвердить', 'en': '✅ Confirm'}
+manual_deposit_cancel = {'ru': '❌ Отменить', 'en': '❌ Cancel'}
+
 categories = {
     'callbacks': ['views', 'subscribers', 'premium_subscribers', 'boosts', 'boosts_18', 'reactions', 'bot_launches',
                   'vk', 'twitch',

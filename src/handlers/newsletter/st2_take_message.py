@@ -8,7 +8,7 @@ from utils.keyboards.navigation_kb import accept_button
 from utils.states import Newsletter
 
 
-@dp.message(Newsletter.wait_for_message)
+@dp.message(Newsletter.wait_for_message, ~F.successful_payment)
 async def _(msg: types.Message, state: FSMContext):
     if msg.media_group_id:
         await msg.answer('Альбомы не поддерживаются, отправь обычное сообщение с одним медиа')
